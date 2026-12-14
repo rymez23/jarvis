@@ -44,7 +44,7 @@ of `jarvis/tools.py`.
 
 | What | Where |
 |---|---|
-| Code (this folder) | `OneDrive\Documents\jarvis` |
+| Code (this folder) | `Projects\jarvis` (C:\Users\<you>\Projects, outside OneDrive) |
 | Python 3.13 environment (Piper etc.) | `C:\Users\<you>\.venvs\jarvis` (not synced) |
 | Voices | `C:\Users\<you>\.jarvis\voices` |
 | Speech-to-text model | `C:\Users\<you>\.jarvis\whisper` |
