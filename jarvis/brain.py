@@ -35,7 +35,8 @@ class Reply:
 
 class Brain:
     def __init__(self, model: str, personality: str, url: str = "http://127.0.0.1:11434",
-                 max_history: int = 10, think: bool = False, timeout: float = 300, context=None):
+                 max_history: int = 10, think: bool = False, timeout: float = 300, context=None,
+                 recall=None):
         self.model = model
         self.personality = personality
         self.url = url.rstrip("/")
@@ -47,6 +48,11 @@ class Brain:
         # date and time) that are added to the instructions on EVERY request. The model
         # has no clock; without this it guesses, and guesses wrong.
         self.context = context
+        # recall: an optional function that takes your message and returns saved notes
+        # related to it (see memory.py). They go in the instructions, not the history,
+        # so old notes don't pile up in the conversation.
+        self.recall = recall
+        self.recalled = ""
 
     # ------------------------------------------------------------------ talking to Ollama
 
@@ -75,6 +81,7 @@ class Brain:
         add the result to the conversation, and ask again for the final wording.
         Only one round of tool calls is allowed, so a confused model can't loop.
         """
+        self.recalled = self.recall(text) if self.recall else ""
         self.history.append({"role": "user", "content": text})
         self.history = self.history[-self.max_history:]          # forget the oldest messages
 
@@ -110,7 +117,7 @@ class Brain:
 
     def system_prompt(self) -> str:
         extra = self.context() if self.context else ""
-        return f"{self.personality}\n\n{extra}".strip()
+        return "\n\n".join(part for part in (self.personality, extra, self.recalled) if part)
 
     @staticmethod
     def _timings(data: dict) -> tuple[int, float, float]:

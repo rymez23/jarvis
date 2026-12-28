@@ -10,7 +10,8 @@ Talk to Jarvis. Press Enter and speak, or type; he answers out loud.
     jarvis --wake             hands-free: say "Hey Jarvis", wait for the beep, then speak
 
 In the chat:  press Enter on an empty line to speak; say "goodbye Jarvis" to exit.
-              /mute toggles speech,  /reset forgets the conversation,
+              /mute toggles speech,  /reset forgets the conversation (not your notes),
+              /memories lists your notes,  /forget 2 deletes note 2,
               /stats shows speed,  /quit exits.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 from .brain import Brain, Reply
+from .memory import RECALL_SCORE, Memory
 from .tools import TOOLS, Actions
 from . import voice as voice_mod
 
@@ -74,11 +76,40 @@ def load_ears(settings: dict):
     return None
 
 
+def same_model(a: str, b: str) -> bool:
+    """Ollama lists 'all-minilm' as 'all-minilm:latest'; treat them as the same."""
+    return a.removesuffix(":latest") == b.removesuffix(":latest")
+
+
+def load_memory(settings: dict) -> Memory | None:
+    """Return the Memory, or None if it's off or not set up (everything else still works)."""
+    m = settings.get("memory", {})
+    if not m.get("enabled", False):
+        return None
+    memory = Memory(m["model"], settings["ollama_url"], min_score=m.get("min_score", RECALL_SCORE))
+    if not any(same_model(memory.model, name) for name in installed_models(settings["ollama_url"])):
+        print(f"(Memory off: run this once to download its model:  ollama pull {memory.model})\n")
+        return None
+    try:
+        memory.notes()
+    except ValueError as e:
+        print(f"(Memory off: {e})\n")
+        return None
+    return memory
+
+
 GOODBYES = ("goodbye jarvis", "goodbye, jarvis", "bye jarvis", "that's all jarvis")
 
 
-def respond(brain: Brain, actions: Actions | None, text: str) -> Reply:
-    """Quick-match actions first (instant); otherwise ask the model, offering the tools."""
+def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | None = None) -> Reply:
+    """Quick matches first (instant); otherwise ask the model, offering the tools.
+    Memory comes before actions, so "remember that the brief is due Friday" is saved
+    instead of setting off the morning brief."""
+    if memory:
+        answer = memory.quick_match(text)
+        if answer:
+            brain.remember(text, answer)
+            return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
     if actions:
         answer = actions.quick_match(text)
         if answer:
@@ -88,7 +119,24 @@ def respond(brain: Brain, actions: Actions | None, text: str) -> Reply:
     return brain.ask(text)
 
 
-def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None) -> None:
+def memory_command(memory: Memory | None, text: str) -> str:
+    """The typed commands: /memories lists the notes, /forget 2 deletes number 2."""
+    if not memory:
+        return "(memory is off)"
+    try:
+        if text == "/memories":
+            lines = [f"  {i}. {n['text']}  ({n['saved']})" for i, n in enumerate(memory.notes(), start=1)]
+            return "\n".join(lines) or "(no notes yet: say \"remember that ...\")"
+        number = text.removeprefix("/forget").strip()
+        if not number.isdecimal():
+            return "(which one? Use its number from /memories, like /forget 2)"
+        return memory.delete(int(number))
+    except (OSError, ValueError) as e:
+        return f"(Memory: {e})"
+
+
+def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
+         memory: Memory | None = None) -> None:
     print(f"Jarvis ({brain.model}{', voice ' + voice.name if voice else ''}) is ready. "
           + ("Press Enter and speak, or type. Say 'goodbye Jarvis' to exit.\n" if ears
              else "Type /quit to exit.\n"))
@@ -127,8 +175,12 @@ def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None) ->
             print(f"(speed stats {'on' if show_stats else 'off'})\n")
             continue
 
+        if text == "/memories" or text.split()[0] == "/forget":
+            print(memory_command(memory, text) + "\n")
+            continue
+
         print("Jarvis is thinking...", end="\r", flush=True)
-        reply = respond(brain, actions, text)
+        reply = respond(brain, actions, text, memory)
         print(" " * 24, end="\r")                      # clear the "thinking" line
         print(f"Jarvis: {reply.text}")
         if show_stats:
@@ -149,7 +201,9 @@ BENCH_PROMPTS = [
 
 def bench(settings: dict) -> None:
     """Run the same prompts on every installed model and print a comparison."""
-    models = installed_models(settings["ollama_url"])
+    # the memory's embedding model can't chat, so it would fail these prompts
+    embedder = settings.get("memory", {}).get("model", "")
+    models = [m for m in installed_models(settings["ollama_url"]) if not same_model(m, embedder)]
     print(f"Testing {len(models)} models with {len(BENCH_PROMPTS)} prompts each. "
           f"This can take a few minutes on a laptop CPU.\n")
     results = []
@@ -176,7 +230,8 @@ def bench(settings: dict) -> None:
         print(f"  {model:20} {avg:5.1f} tokens/s   first load {load:5.1f}s   all 3 answers {total:5.1f}s")
 
 
-def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake) -> None:
+def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake,
+               memory: Memory | None = None) -> None:
     """Loop forever: wait for "Hey Jarvis", beep, listen, answer out loud.
     Say "goodbye Jarvis" (after waking him) or press Ctrl+C to stop."""
     from .wake import beep
@@ -195,7 +250,7 @@ def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake) -> None
                 if voice:
                     voice.say("Very good. Goodbye.")
                 break
-            reply = respond(brain, actions, text)
+            reply = respond(brain, actions, text, memory)
             print(f"Jarvis: {reply.text}\n")
             if voice:
                 voice.say(reply.text)
@@ -244,6 +299,9 @@ def main(argv=None) -> int:
     else:
         actions = Actions() if settings.get("actions", True) else None
         voice, ears = load_voice(settings), load_ears(settings)
+        memory = load_memory(settings)
+        if memory:
+            brain.recall = memory.recall
         if args.wake:
             if not ears:
                 print("Hands-free mode needs the microphone (ears) working.")
@@ -254,9 +312,9 @@ def main(argv=None) -> int:
             except ImportError:
                 print("Hands-free mode needs openwakeword. Use the 'jarvis' command.")
                 return 1
-            hands_free(brain, voice, ears, actions, wake)
+            hands_free(brain, voice, ears, actions, wake, memory)
         else:
-            chat(brain, voice, ears, actions)
+            chat(brain, voice, ears, actions, memory)
     return 0
 
 
