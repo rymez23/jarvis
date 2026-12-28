@@ -14,7 +14,8 @@ Everything runs on this PC through Ollama; nothing goes to the internet.
     jarvis --wake              hands-free: say "Hey Jarvis", wait for the beep, then speak
 
 In chat: press **Enter on an empty line and speak** (it stops when you go quiet), or type.
-Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/reset` forgets the conversation, `/quit` exits.
+Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/reset` forgets the conversation (not your notes),
+`/memories` lists your notes, `/forget 2` deletes note 2, `/quit` exits.
 
 ## Things Jarvis can do
 
@@ -24,10 +25,28 @@ Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/re
 | "Open VS Code" / "Launch the browser" | Opens it (only apps on the list in `jarvis/tools.py`) |
 | "Read me my morning brief" | Reads today's calendar, email, PC updates and top headlines |
 | "Any updates on my computer?" | Says what needs updating, from the morning brief |
+| "Remember that my locker number is 42" | Saves a note that lasts after he closes |
+| "Which locker is mine?" | Finds the note by meaning and uses it to answer |
+| "What do you remember?" | Reads your newest notes |
+| "Forget what I told you about my locker" | Deletes the closest matching note and says which |
 
 Common phrasings are matched instantly in code; anything else goes to the model,
 which can choose an action itself ("tool calling"). To add an action, see the top
 of `jarvis/tools.py`.
+
+## Memory
+
+Needs one download (about 46 MB), then works offline:
+
+    ollama pull all-minilm
+
+This is [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), a small
+open model from Hugging Face that turns a sentence into 384 numbers describing its meaning. Jarvis
+compares your question's numbers with each note's and gives the closest notes to the main model.
+The top of `jarvis/memory.py` explains it step by step.
+
+Only things you ask him to remember are saved. Notes are plain, unencrypted text on this PC, so
+don't store passwords in them.
 
 ## Settings (settings.json)
 
@@ -39,6 +58,7 @@ of `jarvis/tools.py`.
 - `ears`: `model` (Whisper model; `base.en` is downloaded), `enabled`
 - `actions`: `true` lets Jarvis use the actions above
 - `wake`: `threshold` for "Hey Jarvis" (0.3 wakes easily, 0.7 needs a clear call)
+- `memory`: `model` (the embedding model), `min_score` (how closely a note must match; lower = more notes used), `enabled`
 
 ## Where things live
 
@@ -49,6 +69,7 @@ of `jarvis/tools.py`.
 | Voices | `C:\Users\<you>\.jarvis\voices` |
 | Speech-to-text model | `C:\Users\<you>\.jarvis\whisper` |
 | AI models | `C:\Users\<you>\.ollama\models` (managed by Ollama) |
+| Your notes | `C:\Users\<you>\.jarvis\memory\notes.json` |
 
 The `jarvis` command uses the Python 3.13 environment. To add a package to it:
 
@@ -61,5 +82,6 @@ The `jarvis` command uses the Python 3.13 environment. To add a package to it:
 3. Voice in: push-to-talk with faster-whisper. **Done.**
 4. Actions: time, open apps, read the morning brief aloud. **Done.**
 5. Wake word: "Hey Jarvis" with openWakeWord. **Done.**
+6. Memory: notes that last between sessions, found by meaning. **Done.**
 
 Stages 2+ need Python 3.13 in a virtual environment (voice libraries lag behind 3.15).

@@ -7,4 +7,5 @@ Parts (each is one file, so any part can be swapped without touching the others)
     tools.py   actions    - time, open apps, read the morning brief      (stage 4, done)
     brief_reader.py            reads the morning brief's saved page for tools.py
     wake.py    wake word  - "Hey Jarvis" with openWakeWord             (stage 5, done)
+    memory.py  memory     - notes that last, found by meaning           (stage 6, done)
 """
