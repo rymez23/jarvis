@@ -1,7 +1,8 @@
 # Jarvis
 
 An offline, voice-driven assistant for a CPU-only laptop, built one part at a time.
-Everything runs on this PC through Ollama; nothing goes to the internet.
+The AI, speech and notes all run on this PC. The only thing that uses the internet is the optional
+web search, which sends just the search words.
 
 ## Commands
 
@@ -34,6 +35,15 @@ Common phrasings are matched instantly in code; anything else goes to the model,
 which can choose an action itself ("tool calling"). To add an action, see the top
 of `jarvis/tools.py`.
 
+## Add-ons
+
+Extra tools live in their own folders under `jarvis/addons`, each with its own code, instructions,
+tests and package list, so one can be moved or removed without touching the rest. The top of
+`jarvis/addons/__init__.py` explains how to add one.
+
+- [Web search](jarvis/addons/web_search/README.md): the one part of Jarvis that uses the internet. Only
+  the search words are sent. Needs one install, and can be turned off.
+
 ## Memory
 
 Needs one download (about 46 MB), then works offline:
@@ -57,6 +67,7 @@ don't store passwords in them.
 - `voice`: `name` (a downloaded Piper voice), `speed` (1.0 normal, 0.9 faster), `enabled`
 - `ears`: `model` (Whisper model; `base.en` is downloaded), `enabled`
 - `actions`: `true` lets Jarvis use the actions above
+- `addons`: extra tools; `enabled` turns each one on or off
 - `wake`: `threshold` for "Hey Jarvis" (0.3 wakes easily, 0.7 needs a clear call)
 - `memory`: `model` (the embedding model), `min_score` (how closely a note must match; lower = more notes used), `enabled`
 
