@@ -30,8 +30,8 @@ def make(answers):
 @pytest.mark.parametrize("said, query", [
     ("Search the web for Artemis 3 launch date.", "Artemis 3 launch date"),
     ("Hey Jarvis, please search the internet for cheap flights", "cheap flights"),
-    ("Can you look up the population of Denver?", "the population of Denver"),
-    ("Google best pizza in Riverton", "best pizza in Riverton"),
+    ("Can you look up the population of Springfield?", "the population of Springfield"),
+    ("Google best pizza in Springfield", "best pizza in Springfield"),
     ("Look up Python 3.15 online", "Python 3.15"),
     ("do a web search on black holes", "black holes"),
     ("search the web for laptop updates", "laptop updates"),
