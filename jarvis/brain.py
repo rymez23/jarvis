@@ -73,19 +73,26 @@ class Brain:
 
     # ------------------------------------------------------------------ the main job
 
-    def ask(self, text: str, tools: list | None = None, run_tool=None) -> Reply:
+    def ask(self, text: str, tools: list | None = None, run_tool=None, first_call=None) -> Reply:
         """Send one message (plus the recent conversation) and return the reply.
 
         If `tools` is given, the model may answer with a request to run one
         (a "tool call") instead of text. We run it with `run_tool(name, args)`,
         add the result to the conversation, and ask again for the final wording.
         Only one round of tool calls is allowed, so a confused model can't loop.
+
+        `first_call` is for when we already know which tool is needed: (name, args).
+        It runs straight away, which skips the model's slow "which tool?" step.
         """
         self.recalled = self.recall(text) if self.recall else ""
         self.history.append({"role": "user", "content": text})
         self.history = self.history[-self.max_history:]          # forget the oldest messages
 
-        data = self._chat(tools)
+        if first_call and run_tool:
+            name, args = first_call
+            data = {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}
+        else:
+            data = self._chat(tools)
         tokens, seconds, load = self._timings(data)
         calls = data["message"].get("tool_calls") or []
         if calls and run_tool:

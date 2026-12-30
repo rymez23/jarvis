@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .addons import load_addons
 from .brain import Brain, Reply
 from .memory import RECALL_SCORE, Memory
 from .tools import TOOLS, Actions
@@ -36,6 +37,16 @@ def now_context() -> str:
     from datetime import datetime
     now = datetime.now()
     return f"Right now it is {now.strftime('%A, %B')} {now.day}, {now.year}, {now.strftime('%I:%M %p').lstrip('0')} local time."
+
+
+def make_context(addons: dict):
+    """The facts for every message, plus the instructions of each add-on that's on."""
+    def context() -> str:
+        parts = [now_context()] + [a.instructions for a in addons.values()]
+        if "web_search" not in addons:
+            parts.append("You have no internet access.")
+        return "\n\n".join(parts)
+    return context
 
 
 def load_settings() -> dict:
@@ -101,22 +112,39 @@ def load_memory(settings: dict) -> Memory | None:
 GOODBYES = ("goodbye jarvis", "goodbye, jarvis", "bye jarvis", "that's all jarvis")
 
 
-def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | None = None) -> Reply:
+def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | None = None,
+            addons: dict | None = None) -> Reply:
     """Quick matches first (instant); otherwise ask the model, offering the tools.
     Memory comes before actions, so "remember that the brief is due Friday" is saved
-    instead of setting off the morning brief."""
+    instead of setting off the morning brief. Add-ons come before actions for the same
+    reason: "search the web for laptop updates" is a search, not the PC update check."""
+    addons = addons or {}
     if memory:
         answer = memory.quick_match(text)
         if answer:
             brain.remember(text, answer)
             return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
+
+    def run_tool(name: str, args: dict) -> str:
+        """Send the model's request to the add-on or the built-in action with that name."""
+        if name not in addons:
+            return actions.run_tool(name, args) if actions else f"There is no tool called {name}."
+        try:
+            return addons[name].run(**args)
+        except TypeError:
+            return f"The {name} tool was called with the wrong details."
+
+    for name, addon in addons.items():
+        details = addon.match(text)
+        if details:
+            return brain.ask(text, run_tool=run_tool, first_call=(name, details))
     if actions:
         answer = actions.quick_match(text)
         if answer:
             brain.remember(text, answer)
             return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
-        return brain.ask(text, tools=TOOLS, run_tool=actions.run_tool)
-    return brain.ask(text)
+    tools = (TOOLS if actions else []) + [a.tool for a in addons.values()]
+    return brain.ask(text, tools=tools, run_tool=run_tool)
 
 
 def memory_command(memory: Memory | None, text: str) -> str:
@@ -136,7 +164,7 @@ def memory_command(memory: Memory | None, text: str) -> str:
 
 
 def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
-         memory: Memory | None = None) -> None:
+         memory: Memory | None = None, addons: dict | None = None) -> None:
     print(f"Jarvis ({brain.model}{', voice ' + voice.name if voice else ''}) is ready. "
           + ("Press Enter and speak, or type. Say 'goodbye Jarvis' to exit.\n" if ears
              else "Type /quit to exit.\n"))
@@ -180,7 +208,7 @@ def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
             continue
 
         print("Jarvis is thinking...", end="\r", flush=True)
-        reply = respond(brain, actions, text, memory)
+        reply = respond(brain, actions, text, memory, addons)
         print(" " * 24, end="\r")                      # clear the "thinking" line
         print(f"Jarvis: {reply.text}")
         if show_stats:
@@ -231,7 +259,7 @@ def bench(settings: dict) -> None:
 
 
 def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake,
-               memory: Memory | None = None) -> None:
+               memory: Memory | None = None, addons: dict | None = None) -> None:
     """Loop forever: wait for "Hey Jarvis", beep, listen, answer out loud.
     Say "goodbye Jarvis" (after waking him) or press Ctrl+C to stop."""
     from .wake import beep
@@ -250,7 +278,7 @@ def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake,
                 if voice:
                     voice.say("Very good. Goodbye.")
                 break
-            reply = respond(brain, actions, text, memory)
+            reply = respond(brain, actions, text, memory, addons)
             print(f"Jarvis: {reply.text}\n")
             if voice:
                 voice.say(reply.text)
@@ -300,6 +328,8 @@ def main(argv=None) -> int:
         actions = Actions() if settings.get("actions", True) else None
         voice, ears = load_voice(settings), load_ears(settings)
         memory = load_memory(settings)
+        addons = load_addons(settings)
+        brain.context = make_context(addons)
         if memory:
             brain.recall = memory.recall
         if args.wake:
@@ -312,9 +342,9 @@ def main(argv=None) -> int:
             except ImportError:
                 print("Hands-free mode needs openwakeword. Use the 'jarvis' command.")
                 return 1
-            hands_free(brain, voice, ears, actions, wake, memory)
+            hands_free(brain, voice, ears, actions, wake, memory, addons)
         else:
-            chat(brain, voice, ears, actions, memory)
+            chat(brain, voice, ears, actions, memory, addons)
     return 0
 
 
