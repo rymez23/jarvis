@@ -72,12 +72,20 @@ def test_nothing_is_sent_until_you_say_yes(tmp_path):
 
 
 @pytest.mark.parametrize("said, reply", [("no thanks", "Very good. I haven't sent it."), ("Don't.", "Very good. I haven't sent it."),
-                                         ("yes but make it shorter", None), ("what time is it", None)])
+                                         ("yes but make it shorter", None), ("thank you", None),
+                                         ("Okay, thanks.", None), ("what time is it", None)])
 def test_anything_but_a_plain_yes_drops_the_job(tmp_path, said, reply):
     addon = make(tmp_path)
     addon.run("compare plans")
     assert addon.answer(said) == reply
     assert addon.answer("yes") is None and addon.program_ran.jobs == []
+
+
+def test_a_polite_yes_is_still_a_yes(tmp_path):
+    addon = make(tmp_path)
+    addon.run("compare plans")
+    addon.answer("Yes, thank you.")
+    assert len(addon.program_ran.jobs) == 1
 
 
 def test_an_old_offer_expires(tmp_path):

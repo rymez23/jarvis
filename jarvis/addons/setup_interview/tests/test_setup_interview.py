@@ -121,3 +121,13 @@ def test_failing_to_save_is_said_out_loud(tmp_path):
     s = SetupInterview(tmp_path / "blocked" / "answers.json")
     s.begin()
     assert "couldn't save" in talk(s, "Robin", "stop") and s.answers == {"name": "Robin"}
+
+
+def test_thanks_is_not_saved_as_an_answer(setup):
+    setup.begin()
+    for thanks in ("Thank you.", "Thanks, Jarvis!", "Okay, thank you so much."):
+        reply = setup.answer(thanks)
+        assert reply.startswith("You're welcome.") and "call you" in reply       # the same question again
+    talk(setup, "Call me Robin, thank you.", "No, thank you.", "Writing thank you cards", "short, thanks", "skip",
+         "No, thank you.")
+    assert setup.answers == {"name": "Robin", "goal": "Writing thank you cards", "length": "short", "check_first": "no"}

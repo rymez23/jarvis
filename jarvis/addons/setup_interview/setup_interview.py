@@ -93,6 +93,11 @@ CLEAR = {"clear", "clear it", "clear that"}
 STOP = {"stop", "cancel", "quit", "exit", "stop setup", "stop the setup", "cancel setup", "never mind",
         "goodbye", "goodbye jarvis"}
 
+# Politeness is not an answer: without this, "thank you" was saved as the user's name
+THANKS = re.compile(r"(?:(?:ok|okay|great) )?(?:thanks|thank you)(?: (?:so much|very much|a lot))?(?: jarvis)?")
+NO_THANKS = re.compile(r"no (?:thanks|thank you)(?: jarvis)?")
+THANKS_AT_END = re.compile(r"[,.!]\s*(?:thanks|thank you)(?:,? jarvis)?$", re.I)      # "Robin, thank you"
+
 HELP = "You can say skip, go back, or stop."
 REDO_HELP = "You can say keep, clear, go back, or stop."
 
@@ -115,6 +120,7 @@ def choose(question: Question, text: str) -> str | None:
 def tidy(question: Question, text: str) -> str:
     """One line, not too long, without the full stop that speech-to-text adds."""
     text = re.sub(r"\s+", " ", text).strip()[:MAX_ANSWER].rstrip(" .!")
+    text = THANKS_AT_END.sub("", text).rstrip(" .!")
     if question.key == "name":
         text = re.sub(r"^(?:you can |just |please )*(?:call me|my name is|my name's|it's|i'm|i am)\s+", "",
                       text.replace("\u2019", "'"), flags=re.I)
@@ -209,12 +215,14 @@ class SetupInterview:
             return self._finish("Stopping there. I've kept what you told me. Say 'redo setup' any time.")
         if said in REPEAT:
             return self._question()
+        if THANKS.fullmatch(said):
+            return f"You're welcome. {self._question()}"
         if said in BACK:
             self.step = max(0, self.step - 1)
             return self._question()
         if said in CLEAR:
             self.answers.pop(q.key, None)
-        elif said not in SKIP:
+        elif said not in SKIP and (q.choices or not NO_THANKS.fullmatch(said)):     # "no thanks" can mean "no"
             answer = choose(q, text) if q.choices else tidy(q, text)
             if not answer:
                 return f"Sorry, I didn't follow. {q.ask} {HELP}"

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .addons import load_addons
 from .brain import Brain, Final, Reply
+from .manners import courtesy
 from .memory import RECALL_SCORE, Memory
 from .tools import TOOLS, Actions, fits
 from . import voice as voice_mod
@@ -164,6 +165,10 @@ def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | N
             if answer:
                 brain.remember(text, answer)
                 return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
+    answer = courtesy(text)                  # after the questions above, which may be waiting for a reply
+    if answer:
+        brain.remember(text, answer)
+        return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
     if memory:
         answer = memory.quick_match(text)
         if answer:
