@@ -88,17 +88,19 @@ def test_an_old_offer_expires(tmp_path):
     assert "expired" in addon.answer("yes") and addon.program_ran.jobs == []
 
 
-def test_web_or_files_but_never_both_and_nothing_that_changes_things(tmp_path):
-    for folder in (None, tmp_path):
-        args = command("claude", folder, 30, "sonnet", 0.5)
+def test_web_or_files_but_never_both_and_no_commands():
+    files = ["Read", "Glob", "Grep"]
+    for kind, expected in (("general", ["WebSearch"]), ("read", files),
+                           ("change", files + ["Edit", "Write"]), ("build", files + ["Edit", "Write"])):
+        args = command("claude", kind, 30, "sonnet", 0.5)
         tools = next(a for a in args if a.startswith("--tools=")).removeprefix("--tools=").split(",")
-        assert tools == (["Read", "Glob", "Grep"] if folder else ["WebSearch"])
+        assert tools == expected
         assert "--restricted" in args and "--strict-mcp-config" in args
 
 
 def test_project_jobs_read_the_folder_and_others_get_an_empty_one(tmp_path):
     addon = make(tmp_path, folder=str(tmp_path))
-    addon.run("find the bug in my login code")
+    addon.run("explain my login code")
     addon.answer("yes")
     addon.run("compare plans")
     addon.answer("yes")
@@ -108,7 +110,7 @@ def test_project_jobs_read_the_folder_and_others_get_an_empty_one(tmp_path):
 
 def test_missing_folder_is_reported(tmp_path):
     addon = make(tmp_path, folder=str(tmp_path / "gone"))
-    assert "can't find" in addon.run("fix my code") and addon.waiting is None
+    assert "can't find" in addon.run("explain my code") and addon.waiting is None
 
 
 def test_daily_limit_and_log(tmp_path):
