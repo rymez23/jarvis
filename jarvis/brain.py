@@ -33,6 +33,18 @@ class Reply:
         return self.tokens / self.seconds if self.seconds else 0.0
 
 
+class Final(str):
+    """A tool result that is already the answer. ask() returns it word for word,
+    instead of letting the model reword it (used for "Shall I send it?" questions)."""
+
+
+MAX_ROUNDS = 3      # how many times the model may use tools for one request
+
+
+def tool_name(tool: dict) -> str:
+    return tool.get("function", {}).get("name", "")
+
+
 class Brain:
     def __init__(self, model: str, personality: str, url: str = "http://127.0.0.1:11434",
                  max_history: int = 10, think: bool = False, timeout: float = 300, context=None,
@@ -73,42 +85,77 @@ class Brain:
 
     # ------------------------------------------------------------------ the main job
 
-    def ask(self, text: str, tools: list | None = None, run_tool=None, first_call=None) -> Reply:
+    def ask(self, text: str, tools: list | None = None, run_tool=None, first_call=None,
+            after_tool=None) -> Reply:
         """Send one message (plus the recent conversation) and return the reply.
 
         If `tools` is given, the model may answer with a request to run one
         (a "tool call") instead of text. We run it with `run_tool(name, args)`,
-        add the result to the conversation, and ask again for the final wording.
-        Only one round of tool calls is allowed, so a confused model can't loop.
+        add the result to the conversation, and ask again. The model can then
+        answer or use another tool, so "look this up, then do that" works.
+        After MAX_ROUNDS rounds, or if it repeats itself, no tools are offered,
+        so a confused model can't loop.
 
         `first_call` is for when we already know which tool is needed: (name, args).
         It runs straight away, which skips the model's slow "which tool?" step.
+
+        `after_tool(name, tools)` returns the tools still allowed once `name` has run.
+        It's how tools are taken away after reading text written by strangers.
         """
         self.recalled = self.recall(text) if self.recall else ""
         self.history.append({"role": "user", "content": text})
-        self.history = self.history[-self.max_history:]          # forget the oldest messages
+        self._trim()
 
-        if first_call and run_tool:
-            name, args = first_call
-            data = {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}
-        else:
-            data = self._chat(tools)
-        tokens, seconds, load = self._timings(data)
-        calls = data["message"].get("tool_calls") or []
-        if calls and run_tool:
+        tools = tools or []
+        tokens, seconds, load = 0, 0.0, 0.0
+        done = []                                   # the calls made so far, to spot repeats
+        for round_number in range(MAX_ROUNDS + 1):
+            if first_call and run_tool and round_number == 0:
+                name, args = first_call
+                data = {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}
+                offered = {name}
+            else:
+                if round_number == MAX_ROUNDS:
+                    tools = []                      # out of rounds: just answer
+                data = self._chat(tools)
+                offered = {tool_name(t) for t in tools}
+            t2, s2, l2 = self._timings(data)
+            tokens, seconds, load = tokens + t2, seconds + s2, load + l2
+            calls = data["message"].get("tool_calls") or []
+            if not (calls and run_tool and offered):
+                break
+
             self.history.append({"role": "assistant", "content": data["message"].get("content", ""),
                                  "tool_calls": calls})
             for call in calls:
                 fn = call.get("function", {})
-                result = run_tool(fn.get("name", ""), fn.get("arguments") or {})
-                self.history.append({"role": "tool", "tool_name": fn.get("name", ""), "content": result})
-            data = self._chat(None)                          # no tools this time: just answer
-            t2, s2, l2 = self._timings(data)
-            tokens, seconds, load = tokens + t2, seconds + s2, load + l2
+                name, args = fn.get("name", ""), fn.get("arguments") or {}
+                if name not in offered:             # not on offer right now, whatever the model says
+                    result = f"There is no tool called {name} for this request."
+                elif (name, args) in done:
+                    result = "You already did that. Answer with what you have."
+                    tools = []
+                else:
+                    done.append((name, args))
+                    result = run_tool(name, args)
+                    if after_tool:
+                        tools = after_tool(name, tools)
+                        offered &= {tool_name(t) for t in tools}      # also for the other calls in this round
+                self.history.append({"role": "tool", "tool_name": name, "content": str(result)})
+                if isinstance(result, Final):
+                    self.history.append({"role": "assistant", "content": str(result)})
+                    return Reply(text=str(result), tokens=tokens, seconds=seconds, load_seconds=load)
 
-        answer = data["message"].get("content", "").strip()
+        answer = data["message"].get("content", "").strip() or "I didn't manage that one. Could you put it another way?"
         self.history.append({"role": "assistant", "content": answer})
         return Reply(text=answer, tokens=tokens, seconds=seconds, load_seconds=load)
+
+    def _trim(self) -> None:
+        """Forget the oldest messages. The history always starts with something you said:
+        a tool's result without the request it answers would only confuse the model."""
+        self.history = self.history[-self.max_history:]
+        while self.history and self.history[0]["role"] != "user":
+            self.history.pop(0)
 
     def _chat(self, tools: list | None) -> dict:
         payload = {
@@ -136,7 +183,7 @@ class Brain:
         """Add an exchange that was handled without the model (a quick-match action),
         so the model still knows about it later in the conversation."""
         self.history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": answer}]
-        self.history = self.history[-self.max_history:]
+        self._trim()
 
     def forget(self) -> None:
         """Start a fresh conversation."""

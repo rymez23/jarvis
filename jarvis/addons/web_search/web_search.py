@@ -58,12 +58,16 @@ LOCAL = re.compile(r"\b(?:in|on|from) (?:my|your|the|this) (?:notes?|memory|memo
 NEWS = re.compile(r"\b(?:news|headlines?)\b", re.I)
 
 
+# "look up prices, then ask Claude to write a plan": only the first part is the search
+NEXT_STEP = re.compile(r",? (?:and )?then (?:ask|tell|have|get|use|hand|give|write|make|build|draft)\b.*$", re.I | re.S)
+
+
 def query_from(text: str) -> str | None:
     """'Search the web for Mars news.' -> 'Mars news'. None if it isn't a search request."""
     m = ASK.match(text.strip())
     if not m or LOCAL.search(text):
         return None
-    query = re.sub(r"\s+(?:online|on the (?:web|internet)|on google)$", "", m["query"].strip(" .!?"), flags=re.I)
+    query = re.sub(r"\s+(?:online|on the (?:web|internet)|on google)$", "", NEXT_STEP.sub("", m["query"]).strip(" .!?"), flags=re.I)
     return query or None
 
 

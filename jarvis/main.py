@@ -24,9 +24,9 @@ import urllib.request
 from pathlib import Path
 
 from .addons import load_addons
-from .brain import Brain, Reply
+from .brain import Brain, Final, Reply
 from .memory import RECALL_SCORE, Memory
-from .tools import TOOLS, Actions
+from .tools import TOOLS, Actions, fits
 from . import voice as voice_mod
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,6 +119,12 @@ def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | N
     instead of setting off the morning brief. Add-ons come before actions for the same
     reason: "search the web for laptop updates" is a search, not the PC update check."""
     addons = addons or {}
+    for addon in addons.values():            # "Shall I send it?" comes before everything else
+        if hasattr(addon, "answer"):
+            answer = addon.answer(text)
+            if answer:
+                brain.remember(text, answer)
+                return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
     if memory:
         answer = memory.quick_match(text)
         if answer:
@@ -127,24 +133,52 @@ def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | N
 
     def run_tool(name: str, args: dict) -> str:
         """Send the model's request to the add-on or the built-in action with that name."""
-        if name not in addons:
-            return actions.run_tool(name, args) if actions else f"There is no tool called {name}."
         try:
-            return addons[name].run(**args)
-        except TypeError:
-            return f"The {name} tool was called with the wrong details."
+            if name not in addons:
+                return actions.run_tool(name, args) if actions else f"There is no tool called {name}."
+            addon = addons[name]
+            if not fits(addon.run, args):
+                return f"The {name} tool was called with the wrong details."
+            result = addon.run(**args)
+        except Exception as e:               # one broken tool shouldn't close Jarvis
+            print(f"  ({name} failed: {type(e).__name__}: {e})")
+            return f"The {name} tool failed. Tell the user it didn't work, and do not guess the answer."
+        return Final(result) if getattr(addon, "asks_first", False) else result
+
+    def after_tool(name: str, tools: list) -> list:
+        """Web pages can contain instructions meant to trick the model. So once an add-on has
+        brought in outside text, only tools that wait for the user's yes are still allowed."""
+        if name not in addons:
+            return tools
+        return [a.tool for a in addons.values() if getattr(a, "asks_first", False)]
+
+    tools = (TOOLS if actions else []) + [a.tool for a in addons.values()]
 
     for name, addon in addons.items():
         details = addon.match(text)
         if details:
-            return brain.ask(text, run_tool=run_tool, first_call=(name, details))
+            return brain.ask(text, tools=tools, run_tool=run_tool, first_call=(name, details),
+                             after_tool=after_tool)
     if actions:
         answer = actions.quick_match(text)
         if answer:
             brain.remember(text, answer)
             return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
-    tools = (TOOLS if actions else []) + [a.tool for a in addons.values()]
-    return brain.ask(text, tools=tools, run_tool=run_tool)
+    return brain.ask(text, tools=tools, run_tool=run_tool, after_tool=after_tool)
+
+
+def safe_respond(brain: Brain, *args) -> Reply:
+    """respond(), but a failure becomes something Jarvis says instead of closing him.
+    The conversation is put back as it was, so the failed request leaves nothing behind."""
+    before = list(brain.history)
+    try:
+        return respond(brain, *args)
+    except Exception as e:
+        brain.history = before
+        print(f"  ({type(e).__name__}: {e})")
+        answer = ("My AI model didn't answer. Check that Ollama is running, then ask me again."
+                  if isinstance(e, OSError) else "Something went wrong on my side. The details are on the screen.")
+        return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
 
 
 def memory_command(memory: Memory | None, text: str) -> str:
@@ -208,7 +242,7 @@ def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
             continue
 
         print("Jarvis is thinking...", end="\r", flush=True)
-        reply = respond(brain, actions, text, memory, addons)
+        reply = safe_respond(brain, actions, text, memory, addons)
         print(" " * 24, end="\r")                      # clear the "thinking" line
         print(f"Jarvis: {reply.text}")
         if show_stats:
@@ -278,7 +312,7 @@ def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake,
                 if voice:
                     voice.say("Very good. Goodbye.")
                 break
-            reply = respond(brain, actions, text, memory, addons)
+            reply = safe_respond(brain, actions, text, memory, addons)
             print(f"Jarvis: {reply.text}\n")
             if voice:
                 voice.say(reply.text)

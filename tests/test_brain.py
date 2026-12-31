@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from jarvis.brain import Brain
+from jarvis.brain import MAX_ROUNDS, Brain, Final
 
 
 class FakeOllama(BaseHTTPRequestHandler):
@@ -76,12 +76,35 @@ def test_forget_and_is_running(server):
     assert not Brain("m", "p", "http://127.0.0.1:9").is_running()   # nothing listens on port 9
 
 
+def tool(name):
+    return {"type": "function", "function": {"name": name}}
+
+
+TIME = tool("get_time")
+
+
+def call(name, **args):
+    return {"message": {"content": "", "tool_calls": [{"function": {"name": name, "arguments": args}}]}}
+
+
+def scripted(*replies):
+    """A Brain whose model gives these replies in order (the last one repeats), and the
+    names of the tools it was offered each time."""
+    b, offered = Brain("m", "p"), []
+
+    def chat(tools):
+        offered.append([t["function"]["name"] for t in tools or []])
+        return replies[min(len(offered), len(replies)) - 1]
+    b._chat = chat
+    return b, offered
+
+
 class FakeOllamaWithTools(FakeOllama):
-    """First call: asks for the get_time tool. Second call: answers using the result."""
+    """Asks for the get_time tool, then answers using its result."""
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOllama.received.append(body)
-        if body.get("tools"):
+        if body.get("tools") and body["messages"][-1]["role"] != "tool":
             self._send({"message": {"role": "assistant", "content": "",
                                     "tool_calls": [{"function": {"name": "get_time", "arguments": {}}}]},
                         "eval_count": 5, "eval_duration": 1_000_000_000})
@@ -98,11 +121,11 @@ def test_tool_call_round_trip():
     try:
         ran = []
         b = Brain("m", "p", f"http://127.0.0.1:{srv.server_port}")
-        r = b.ask("clock please", tools=[{"type": "function"}],
+        r = b.ask("clock please", tools=[TIME],
                   run_tool=lambda name, args: ran.append(name) or "It's 9:00 PM.")
         assert ran == ["get_time"]
         assert r.text == "Sir, It's 9:00 PM." and r.tokens == 10
-        assert "tools" not in FakeOllama.received[-1]          # second request offers no tools
+        assert FakeOllama.received[-1]["tools"] == [TIME]      # it may use another tool if it needs to
         roles = [m["role"] for m in b.history]
         assert roles == ["user", "assistant", "tool", "assistant"]
     finally:
@@ -129,3 +152,63 @@ def test_now_context_has_real_date():
     from jarvis.main import now_context
     text = now_context()
     assert datetime.now().strftime("%A") in text and str(datetime.now().year) in text
+
+
+DONE = {"message": {"content": "All done."}}
+
+
+def test_two_steps_in_one_request():
+    b, _ = scripted(call("look_up", q="prices"), call("build", what="page"), DONE)
+    ran = []
+    r = b.ask("look up prices, then build a page", [tool("look_up"), tool("build")],
+              lambda name, args: ran.append((name, args)) or "ok")
+    assert ran == [("look_up", {"q": "prices"}), ("build", {"what": "page"})] and r.text == "All done."
+
+
+def test_a_looping_model_is_stopped():
+    calls = [call("look_up", q=str(i)) for i in range(20)]
+    b, offered = scripted(*calls)
+    ran = []
+    r = b.ask("go", [tool("look_up")], lambda name, args: ran.append(name) or "ok")
+    assert len(ran) == MAX_ROUNDS and offered[-1] == []
+    assert r.text                                               # says something rather than nothing
+
+
+def test_repeating_the_same_call_ends_the_tools():
+    b, offered = scripted(call("look_up", q="a"), call("look_up", q="a"), DONE)
+    ran = []
+    assert b.ask("go", [tool("look_up")], lambda name, args: ran.append(name) or "ok").text == "All done."
+    assert ran == ["look_up"] and offered[-1] == []
+
+
+def test_only_offered_tools_run():
+    b, _ = scripted(call("delete_everything"), DONE)
+    ran = []
+    b.ask("go", [TIME], lambda name, args: ran.append(name) or "ok")
+    assert ran == [] and "no tool called" in b.history[2]["content"]
+
+
+def test_after_tool_can_take_tools_away_even_within_one_round():
+    both = {"message": {"content": "", "tool_calls": call("search")["message"]["tool_calls"]
+                        + call("open_app")["message"]["tool_calls"]}}
+    b, offered = scripted(both, DONE)
+    ran = []
+    b.ask("go", [tool("search"), tool("open_app")], lambda name, args: ran.append(name) or "ok",
+          after_tool=lambda name, tools: [])
+    assert ran == ["search"] and offered[-1] == []
+
+
+def test_a_final_result_is_said_word_for_word():
+    b, offered = scripted(call("hand_off"), DONE)
+    r = b.ask("go", [tool("hand_off")], lambda name, args: Final("Shall I send it?"))
+    assert r.text == "Shall I send it?" and len(offered) == 1
+    assert b.history[-1] == {"role": "assistant", "content": "Shall I send it?"}
+
+
+def test_history_never_starts_with_half_a_tool_call():
+    b, _ = scripted(DONE)
+    b.max_history = 3
+    b.history = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "", "tool_calls": [1]},
+                 {"role": "tool", "content": "r"}, {"role": "assistant", "content": "done"}]
+    b.ask("next")
+    assert [m["role"] for m in b.history] == ["user", "assistant"]

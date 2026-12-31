@@ -26,6 +26,7 @@ To add an action:
 """
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import sys
@@ -58,6 +59,16 @@ def resolve_app(spoken: str) -> str | None:
         if spoken == name or spoken in aliases:
             return name
     return None
+
+
+def fits(func, args) -> bool:
+    """True if `func` can be called with these details. Checking first means a mistake
+    INSIDE the function isn't mistaken for the model sending the wrong details."""
+    try:
+        inspect.signature(func).bind(**args)
+        return True
+    except TypeError:
+        return False
 
 
 def launch(target: str) -> None:
@@ -105,7 +116,11 @@ class Actions:
         name = resolve_app(app)
         if not name:
             return f"I'm not allowed to open {app}. I can open: {', '.join(APPS)}."
-        self.launcher(APPS[name][0])
+        try:
+            self.launcher(APPS[name][0])
+        except OSError as e:                # e.g. the app isn't installed
+            print(f"  (couldn't open {name}: {e})")
+            return f"I couldn't open {name}. It may not be installed."
         return f"Opening {name}."
 
     def _load_brief(self):
@@ -196,10 +211,11 @@ class Actions:
                  "pc_updates": self.pc_updates}
         if name not in funcs:
             return f"There is no tool called {name}."
-        try:
-            return funcs[name](**args) if name == "open_app" else funcs[name]()
-        except TypeError:
+        if name != "open_app":
+            args = {}                       # the others take no details, so ignore any that were made up
+        if not fits(funcs[name], args):
             return f"The {name} tool was called with the wrong details."
+        return funcs[name](**args)
 
 
 # Descriptions the model reads to decide which tool fits (Ollama's "tools" format).
