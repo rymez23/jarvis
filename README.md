@@ -31,6 +31,8 @@ Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/re
 | "Which locker is mine?" | Finds the note by meaning and uses it to answer |
 | "What do you remember?" | Reads your newest notes |
 | "Ask Claude to compare three pricing plans" | Shows the job, waits for your yes, then saves and sums up the answer |
+| "Ask Claude to make a landing page" | After your yes, Claude writes the code in a new folder |
+| "Ask Claude to fix the bug in my app" | After your yes, Claude changes your project. You can undo it with git |
 | "How many tokens has Claude used?" | Sums up this month's hand-offs |
 | "Forget what I told you about my locker" | Deletes the closest matching note and says which |
 
@@ -48,7 +50,7 @@ tests and package list, so one can be moved or removed without touching the rest
   he knows what you want him for. Say "redo setup" to change the answers. They stay on this PC.
 - [Web search](jarvis/addons/web_search/README.md): looks things up online. Only the search words are
   sent. Needs one install, and can be turned off.
-- [Claude Code](jarvis/addons/claude_code/README.md): hands big jobs to a stronger AI. Jarvis shows the
+- [Claude Code](jarvis/addons/claude_code/README.md): hands big jobs, including coding, to a stronger AI. Jarvis shows the
   job and waits for your yes. Needs Claude Code and a paid Claude plan, and can be turned off.
 
 ## Memory

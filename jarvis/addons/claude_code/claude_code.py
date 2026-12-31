@@ -16,10 +16,12 @@ of Jarvis, so the folder can be copied into another project as it is.
 
 SAFETY
   - Your "yes" is checked here in code. The model can propose a job but can't approve one.
-  - Claude can't change anything: it gets no tool that edits files or runs commands.
-  - It gets EITHER the web OR one folder of yours to read, never both. A web page could
-    contain instructions meant to trick an AI into giving your files away. An AI that
-    can read your files has no web tool here to send them with.
+  - Claude can write code, but only in one folder per job, and the question says which.
+    It gets no tool that runs commands, so it can't start what it wrote. coding.py picks the
+    folder and makes sure changes to your project can be undone.
+  - It gets EITHER the web OR one folder, never both. A web page could contain
+    instructions meant to trick an AI into giving your files away. An AI that can
+    read your files has no web tool here to send them with.
   - It only uses a Claude subscription sign-in. An API key, which costs money per
     request, is hidden from Claude Code, so a forgotten key can't run up a bill.
 
@@ -39,19 +41,21 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import token_saver
+from . import coding, token_saver
 
 NAME = "hand_off"
 
 # What the model reads to decide whether to hand off (Ollama's "tools" format).
 TOOL = {"type": "function", "function": {
     "name": NAME,
-    "description": "Give a hard or long job to Claude, a stronger AI. For code, reports, plans, "
-                   "comparisons and in-depth research. Not for small talk or simple facts.",
+    "description": "Give a hard or long job to Claude, a stronger AI. For writing or fixing code, building "
+                   "websites and apps, reports, plans, comparisons and in-depth research. "
+                   "Not for small talk or simple facts.",
     "parameters": {"type": "object", "required": ["task"], "properties": {
         "task": {"type": "string", "description": "The complete job, written so it makes sense on its own"}}}}}
 
 HANDOFF_DIR = Path.home() / ".jarvis" / "handoffs"
+BUILDS_DIR = Path.home() / "Projects" / "jarvis-builds"      # each new coding job gets a folder in here
 ANSWER = "\n\n# Claude's answer\n\n"      # the heading between the job and the answer in a saved file
 MAX_TASK = 4000            # characters; longer tasks are refused, never quietly shortened
 YES_SECONDS = 300          # a "yes" after 5 minutes is probably about something else
@@ -83,10 +87,6 @@ YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|plea
                  r"(?: (?:please|go ahead|do it|send it|jarvis|sir))*$")
 NO = re.compile(r"^(?:no|nope|nah|cancel|stop|never ?mind|don't|do not)\b")
 
-# Words that mean the job is about files in the project folder
-PROJECT = re.compile(r"\b(?:my|the|this|our) (?:\w+ ){0,3}(?:code|project|repo|repository|script|app|files?|folder|"
-                     r"program|tests?|function|bug)\b", re.I)
-
 
 def plain(text: str) -> str:
     """'Yes, please!' -> 'yes please'"""
@@ -106,22 +106,23 @@ def safe_env(env=None) -> dict:
     return {k: v for k, v in (os.environ if env is None else env).items() if not PAID.match(k.upper())}
 
 
-def command(program: str, folder: Path | None, max_turns: int, model: str, size: float) -> list[str]:
-    """The options that keep a job read-only. The task isn't here: it's sent separately, as input."""
-    tools = "Read,Glob,Grep" if folder else "WebSearch"
+def command(program: str, kind: str, max_turns: int, model: str, size: float, rules: Path | None = None) -> list[str]:
+    """The options that set what a job can do. The task isn't here: it's sent separately, as input."""
+    tools = coding.TOOLS[kind]
     return [program, "-p", "--output-format", "json",
             "--restricted",                       # no commands; file tools can't leave the folder
             f"--tools={tools}", f"--allowedTools={tools}",
             "--strict-mcp-config", "--disallowedTools=mcp__*",       # none of your connected apps
             "--permission-mode", "dontAsk", "--permission-prompts", "none",      # anything else: refused
-            "--model", model, "--max-budget-usd", f"{size:.2f}",      # see token_saver.py
+            *(["--settings", str(rules)] if rules else []),          # files it can't open; see coding.py
+            "--model", model, "--max-budget-usd", f"{size:.2f}",     # see token_saver.py
             "--max-turns", str(max_turns), "--no-session-persistence",
-            "--append-system-prompt", STYLE]
+            "--append-system-prompt", STYLE + (coding.STYLE if kind in coding.WRITES else "")]
 
 
 def run_program(args: list[str], cwd: str, text: str, timeout: float) -> str:
-    """Run a program, give it `text`, and return what it printed. The only function that
-    starts anything. subprocess stops the program itself on a timeout or Ctrl+C."""
+    """Run a program, give it `text`, and return what it printed. Claude Code is
+    only ever started here. subprocess stops the program itself on a timeout or Ctrl+C."""
     done = subprocess.run(args, input=text, cwd=cwd, env=safe_env(), timeout=timeout,
                           capture_output=True, encoding="utf-8", errors="replace")
     return done.stdout or done.stderr
@@ -133,12 +134,13 @@ class ClaudeCode:
     tool = TOOL
     asks_first = True         # tells Jarvis: say run()'s question word for word
 
-    def __init__(self, program: str, folder: str = "", daily_limit: int = 5, timeout_minutes: float = 10,
-                 max_turns: int = 30, model: str = "sonnet", job_cap: float = 0.5, daily_cap: float = 1.5,
-                 reuse_days: float = 7, save_to: Path | None = None, runner=run_program, show=print,
+    def __init__(self, program: str, folder: str = "", daily_limit: int = 5, timeout_minutes: float = 20,
+                 max_turns: int = 40, model: str = "sonnet", job_cap: float = 0.5, daily_cap: float = 1.5,
+                 reuse_days: float = 7, builds: str = "", save_to: Path | None = None, runner=run_program, show=print,
                  clock=datetime.now, timer=time.monotonic):
         self.program = program
         self.folder = Path(folder).expanduser() if folder else None
+        self.builds = Path(builds or BUILDS_DIR).expanduser()
         self.daily_limit = daily_limit
         self.timeout = timeout_minutes * 60
         self.max_turns = max_turns
@@ -149,7 +151,7 @@ class ClaudeCode:
         self.runner = runner          # swappable so tests don't start the real program
         self.show = show
         self.clock, self.timer = clock, timer
-        self.waiting = None           # (task, folder or None, when it was proposed)
+        self.waiting = None           # (task, kind, folder or None, when it was proposed)
         self.instructions = (Path(__file__).parent / "INSTRUCTIONS.md").read_text(encoding="utf-8").strip()
 
     # ------------------------------------------------------------ step 1: propose
@@ -169,9 +171,9 @@ class ClaudeCode:
             return "What would you like me to ask Claude?"
         if len(task) > MAX_TASK:
             return f"That job is too long to hand over. The most I can send is {MAX_TASK} characters."
-        folder = self.folder if self.folder and PROJECT.search(task) else None
         lines = self.read_log()
-        if not again and not folder:
+        kind, folder = coding.plan(task, self.folder, coding.last_built(lines))
+        if kind == "general" and not again:
             reply = self.saved_answer(lines, task)
             if reply:
                 return reply
@@ -179,15 +181,35 @@ class ClaudeCode:
             return f"I've reached today's limit of {self.daily_limit} jobs for Claude, so I haven't sent it."
         if not token_saver.budget(lines, self.clock(), self.job_cap, self.daily_cap):
             return "Claude's allowance for today is used up, so I haven't sent it."
-        if folder and not folder.is_dir():
-            return f"I can't find the project folder, {folder}. Check it in the settings."
-        self.waiting = (task, folder, self.timer())
-        can = f"read the files in {folder}, but not change them" if folder else "search the web, but not see your files"
-        self.show(f"\n  Job for Claude: {task}\n  Claude can {can}.\n"
-                  "  This leaves your PC and uses your Claude plan's limits. Say yes to send it.\n")
-        if folder:
-            can = can.replace(str(folder), folder.name)      # a whole path is no fun to listen to
+        if kind == "build":
+            folder = coding.new_folder(self.builds, task, self.clock())
+        problem = self.folder_problem(kind, folder)
+        if problem:
+            return problem
+        self.waiting = (task, kind, folder, self.timer())
+        where = folder.name if folder else ""
+        can = {"general": "search the web, but not see your files",
+               "read": f"read the files in {where}, but not change them",
+               "change": f"read and change the files in {where}, but not run them",
+               "build": "write files in a new folder, but not run them or see your other files"}[kind]
+        self.show(f"\n  Job for Claude: {task}\n  Claude can {can}.\n" + (f"  Folder: {folder}\n" if folder else "")
+                  + "  This leaves your PC and uses your Claude plan's limits. Say yes to send it.\n")
         return f"I'd ask Claude: {task.rstrip(' .!?')}. Claude could {can}. Shall I send it?"
+
+    def folder_problem(self, kind: str, folder: Path | None) -> str | None:
+        """What to say if the job can't go ahead in this folder, else None."""
+        if kind in ("general", "build"):
+            return None
+        if not folder:
+            return ("I don't know which project you mean. Put its folder in my settings, under claude code, "
+                    "or ask Claude to build something new.")
+        if not folder.is_dir():
+            return f"I can't find the project folder, {folder}. Check it in the settings."
+        if kind == "change":
+            if folder.parent == self.builds:
+                coding.save_point(folder)
+            return coding.cant_undo(folder)
+        return None
 
     def saved_answer(self, lines: list[dict], task: str) -> str | None:
         """What to say if Claude did this job recently, else None."""
@@ -198,7 +220,7 @@ class ClaudeCode:
             text = (self.save_to / Path(old["answer"]).name).read_text(encoding="utf-8").split(ANSWER, 1)[1].strip()
         except (OSError, IndexError):             # the file was deleted or changed: ask Claude after all
             return None
-        self.log(task, None, "reused", saved=Path(old["answer"]))
+        self.log(task, "general", None, "reused", saved=Path(old["answer"]))
         self.show(f"\n{text}\n\n  (saved answer from {old['time'][:10]}, so no tokens were used)")
         return f"Claude already answered that. {summary(text)} Say ask Claude again, with the job, for a fresh answer."
 
@@ -210,13 +232,13 @@ class ClaudeCode:
             return token_saver.report(self.read_log(), self.clock())
         if not self.waiting:
             return None
-        task, folder, proposed = self.waiting
+        task, kind, folder, proposed = self.waiting
         self.waiting = None                       # one chance: anything but a yes drops the job
         said = plain(text)
         if self.timer() - proposed > YES_SECONDS:
             return "That offer has expired, so I haven't sent anything. Ask me again." if YES.match(said) else None
         if YES.match(said):
-            return self.send(task, folder)
+            return self.send(task, kind, folder)
         if NO.match(said):
             return "Very good. I haven't sent it."
         self.show("  (the job for Claude was not sent)")
@@ -224,56 +246,86 @@ class ClaudeCode:
 
     # ------------------------------------------------------------ step 3: send
 
-    def send(self, task: str, folder: Path | None) -> str:
+    def send(self, task: str, kind: str, folder: Path | None) -> str:
         """Start Claude Code, wait, save the answer, and return the short version to say."""
-        problem = self.sign_in_problem()
+        problem = self.sign_in_problem() or self.folder_problem(kind, folder)      # checked again: time has passed
         if problem:
             return problem
-        self.show("  (Claude is working on it. This can take a few minutes. Ctrl+C stops it.)")
         started = self.timer()
         size = token_saver.budget(self.read_log(), self.clock(), self.job_cap, self.daily_cap)
         if not size:
             return "Claude's allowance for today is used up, so I haven't sent it."
+        if kind == "build":
+            try:
+                folder.mkdir(parents=True)
+            except OSError as e:
+                self.show(f"  (couldn't make {folder}: {e})")
+                return "I couldn't make a folder for that, so I haven't sent anything."
         try:
-            self.log(task, folder, "started")     # before sending, so it counts even if Jarvis is closed
+            self.log(task, kind, folder, "started")     # before sending, so it counts even if Jarvis is closed
         except OSError as e:                      # no record means no daily limit, so don't send
             self.show(f"  (couldn't write the log: {e})")
             return "I couldn't write to my log, so I haven't sent anything."
+        self.show("  (Claude is working on it. This can take a few minutes. Ctrl+C stops it.)")
+        status, reply, saved, used = self.work(task, kind, folder, size)
+        self.log(task, kind, folder, status, self.timer() - started, saved=saved, **used)
+        if kind in coding.WRITES:
+            reply += self.show_files(kind, folder, status)
+        return reply
+
+    def work(self, task: str, kind: str, folder: Path | None, size: float) -> tuple[str, str, Path | None, dict]:
+        """Do the job. Returns its status for the log, what to say, the saved answer, and what it used."""
         try:
             # an empty folder to work in, so there's nothing of yours for it to see
             with tempfile.TemporaryDirectory() as empty:
-                raw = self.runner(command(self.program, folder, self.max_turns, self.model, size),
+                rules = None
+                if folder:
+                    rules = Path(empty) / "rules.json"
+                    rules.write_text(coding.off_limits(folder), encoding="utf-8")
+                raw = self.runner(command(self.program, kind, self.max_turns, self.model, size, rules),
                                   str(folder or empty), task, self.timeout)
         except subprocess.TimeoutExpired:
-            self.log(task, folder, "timed out", self.timer() - started)
-            return "Claude took too long, so I stopped it."
+            return "timed out", "Claude took too long, so I stopped it.", None, {}
         except KeyboardInterrupt:
-            self.log(task, folder, "stopped", self.timer() - started)
-            return "I've stopped that job."
+            return "stopped", "I've stopped that job.", None, {}
         except OSError as e:
-            self.log(task, folder, "failed", self.timer() - started)
             self.show(f"  (couldn't start Claude Code: {e})")
-            return "I couldn't start Claude Code. The details are on the screen."
+            return "failed", "I couldn't start Claude Code. The details are on the screen.", None, {}
         result = read_json(raw)
         text = str(result.get("result") or "").strip()
         used = {"value": result.get("total_cost_usd"), "tokens": token_saver.tokens(result.get("usage"))}
         if result.get("subtype") == "error_max_budget_usd":
-            self.log(task, folder, "failed", self.timer() - started, **used)
-            return "That job was bigger than the size limit, so Claude stopped early. Try a smaller piece of it."
+            return ("failed", "That job was bigger than the size limit, so Claude stopped early. "
+                    "Try a smaller piece of it.", None, used)
         if result.get("is_error") is not False or not text:
-            self.log(task, folder, "failed", self.timer() - started, **used)
             self.show(f"  (Claude Code said: {text or result.get('subtype') or raw.strip()[:500] or 'nothing'})")
-            return "Claude couldn't finish that job. The details are on the screen."
+            return "failed", "Claude couldn't finish that job. The details are on the screen.", None, used
         try:
             saved = self.save(task, text)
         except OSError as e:                      # don't lose an answer that already used some of your limits
             self.show(f"  (couldn't save the answer: {e})")
             saved = None
-        self.log(task, folder, "done", self.timer() - started, saved=saved, **used)
-        self.show(f"\n{text}\n")
-        if saved:
-            self.show(f"  (saved in {saved})")
-        return summary(text) + (" The full answer is on the screen and saved." if saved else "")
+        self.show(f"\n{text}\n" + (f"\n  (saved in {saved})" if saved else ""))
+        return "done", summary(text) + (" The full answer is on the screen and saved." if saved else ""), saved, used
+
+    def show_files(self, kind: str, folder: Path, status: str) -> str:
+        """List what a coding job made or changed, with how to undo it. Returns a sentence to say.
+        This runs after failed jobs too, because Claude may have got halfway."""
+        files = coding.files_touched(kind, folder)
+        if not files:
+            if kind == "build" and not any(folder.iterdir()):
+                folder.rmdir()                    # don't leave an empty folder behind
+            return " No files were changed."
+        made = "made" if kind == "build" else "changed"
+        self.show(f"\n  Files {made} in {folder}:\n" + "\n".join(f"    {f}" for f in files[:20])
+                  + (f"\n    and {len(files) - 20} more" if len(files) > 20 else ""))
+        if kind == "change":
+            self.show(f'\n  See the changes:  git -C "{folder}" diff\n'
+                      f'  Undo them all:    git -C "{folder}" stash push --include-untracked')
+        self.show("  Claude hasn't run this code. Look through it before you do.\n")
+        count = f"{len(files)} file{'s' if len(files) != 1 else ''}"
+        return (f" {count} {'was' if len(files) == 1 else 'were'} {made}"
+                + (", and the code hasn't been run yet." if status == "done" else " before it stopped."))
 
     def sign_in_problem(self) -> str | None:
         """What to say if Claude Code isn't signed in with a subscription, else None."""
@@ -297,10 +349,10 @@ class ClaudeCode:
         path.write_text(f"# Job\n\n{task}{ANSWER}{text}\n", encoding="utf-8")
         return path
 
-    def log(self, task, folder, status, seconds=0.0, value=None, tokens=0, saved=None) -> None:
+    def log(self, task, kind, folder, status, seconds=0.0, value=None, tokens=0, saved=None) -> None:
         """Add one line to log.jsonl. api_value_usd is what Claude Code estimates the job would
         cost at API prices. On a subscription it isn't a charge; it shows how big the job was."""
-        line = {"time": self.clock().isoformat(timespec="seconds"), "status": status, "task": task,
+        line = {"time": self.clock().isoformat(timespec="seconds"), "status": status, "kind": kind, "task": task,
                 "folder": str(folder or ""), "seconds": round(seconds), "api_value_usd": value, "tokens": tokens,
                 "answer": saved.name if saved else ""}
         try:
@@ -346,6 +398,6 @@ def create(settings: dict) -> ClaudeCode:
     if not program:
         raise ImportError("Claude Code isn't installed")
     return ClaudeCode(program, settings.get("folder", ""), settings.get("daily_limit", 5),
-                      settings.get("timeout_minutes", 10), model=settings.get("model", "sonnet"),
+                      settings.get("timeout_minutes", 20), model=settings.get("model", "sonnet"),
                       job_cap=settings.get("job_size", 0.5), daily_cap=settings.get("daily_size", 1.5),
-                      reuse_days=settings.get("reuse_days", 7))
+                      reuse_days=settings.get("reuse_days", 7), builds=settings.get("builds", ""))
