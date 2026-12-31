@@ -22,6 +22,7 @@ Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/re
 
 | Say something like | What happens |
 |---|---|
+| "Thank you" / "Good job" / "Hello" / "Good night" | Answers politely, straight away (`jarvis/manners.py`) |
 | "What time is it?" / "What's the date?" | Tells you |
 | "Open VS Code" / "Launch the browser" | Opens it (only apps on the list in `jarvis/tools.py`) |
 | "Read me my morning brief" | Reads today's calendar, email, PC updates and top headlines |

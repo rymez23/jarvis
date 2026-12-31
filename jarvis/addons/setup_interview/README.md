@@ -10,8 +10,8 @@ install.
   He tells you each current answer first; say "keep" to leave it.
 - **See your answers:** "what's my setup?"
 
-During the questions: "skip" or "keep" moves on, "go back" returns to the last question, "clear" removes
-an answer, "repeat" asks again, and "stop" ends early and keeps what you've said so far. In hands-free
+During the questions: "skip", "keep" or (for the first three) "no thanks" moves on, "go back" returns
+to the last question, "clear" removes an answer, "repeat" asks again, and "stop" ends early and keeps what you've said so far. In hands-free
 mode you don't need "Hey Jarvis" between questions, only the beep. Keep spoken answers to a sentence:
 he takes a one second pause as the end.
 

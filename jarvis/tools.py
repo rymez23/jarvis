@@ -71,8 +71,9 @@ def fits(func, args) -> bool:
         return False
 
 
-# Whole replies that count as yes or no when Jarvis checks before opening an app
-YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay)(?: please| jarvis| go ahead| do| open it)?"
+# Whole replies that count as yes or no when Jarvis checks before opening an app.
+# "Okay, thanks" isn't a yes: people also say it to end a conversation.
+YES = re.compile(r"(?!ok(?:ay)? thank)(?:(?:yes|yeah|yep|yup|sure|ok|okay)(?: please| thanks| thank you| jarvis| go ahead| do| open it)?"
                  r"|please do|go ahead|do it|open it)")
 NO = re.compile(r"(?:no|nope|nah)(?: thanks| thank you| jarvis| don't)?|don't|cancel|never mind|stop")
 

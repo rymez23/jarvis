@@ -83,8 +83,9 @@ ASK = re.compile(
     r"[,:]?\s+(?P<task>.+)$", re.I | re.S)
 
 # The whole reply has to be a yes. "Yes, but change the ending" is not one.
-YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|please do)"
-                 r"(?: (?:please|go ahead|do it|send it|jarvis|sir))*$")
+# Nor is "okay, thanks": people also say it to end a conversation.
+YES = re.compile(r"^(?!ok(?:ay)? thank)(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|please do)"
+                 r"(?: (?:please|thanks|thank you|go ahead|do it|send it|jarvis|sir))*$")
 NO = re.compile(r"^(?:no|nope|nah|cancel|stop|never ?mind|don't|do not)\b")
 
 
