@@ -15,6 +15,12 @@ To add one:
         match(text)     details for run() if this is clearly a request for the tool,
                         or None to let the model decide
         run(**details)  do the job and return text for the model to read
+     It can also have:
+        asks_first      True if run() only asks permission ("Shall I send it?"). Jarvis says
+                        run()'s text word for word, and the tool stays available after a web search
+        answer(text)    called first with everything you say. Return what Jarvis should say,
+                        or None if it isn't for this add-on. This is where a "yes" is handled,
+                        so the model can never approve anything itself
   2. Turn it on in settings.json under "addons":  "my_tool": {"enabled": true}
 
 Only add-ons named in settings.json are loaded. A folder that just appears here does nothing.
