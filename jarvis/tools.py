@@ -71,6 +71,12 @@ def fits(func, args) -> bool:
         return False
 
 
+# Whole replies that count as yes or no when Jarvis checks before opening an app
+YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay)(?: please| jarvis| go ahead| do| open it)?"
+                 r"|please do|go ahead|do it|open it)")
+NO = re.compile(r"(?:no|nope|nah)(?: thanks| thank you| jarvis| don't)?|don't|cancel|never mind|stop")
+
+
 def launch(target: str) -> None:
     """Ask Windows to open a program, like double-clicking it. Doesn't wait for it."""
     if sys.platform == "win32":
@@ -104,6 +110,8 @@ class Actions:
         self.brief_path = brief_path or latest_brief_path()
         self.launcher = launcher        # swappable so tests don't really open apps
         self.clock = clock              # swappable so tests can pick the time
+        self.ask_first = False          # True = wait for a "yes" before opening an app
+        self.pending: str | None = None # the app waiting for that "yes"
 
     def get_time(self) -> str:
         return f"It's {self.clock().strftime('%I:%M %p').lstrip('0')}."
@@ -116,12 +124,29 @@ class Actions:
         name = resolve_app(app)
         if not name:
             return f"I'm not allowed to open {app}. I can open: {', '.join(APPS)}."
+        if self.ask_first:
+            self.pending = name
+            return f"Shall I open {name}?"
+        return self._open(name)
+
+    def _open(self, name: str) -> str:
         try:
             self.launcher(APPS[name][0])
         except OSError as e:                # e.g. the app isn't installed
             print(f"  (couldn't open {name}: {e})")
             return f"I couldn't open {name}. It may not be installed."
         return f"Opening {name}."
+
+    def settle(self, text: str) -> str | None:
+        """The user's reply to "Shall I open ...?". Only a clear yes opens it. Anything that
+        isn't a yes or a no drops the request and returns None, to be handled as a new message."""
+        name, self.pending = self.pending, None
+        said = re.sub(r"[^a-z' ]", "", text.lower().replace("\u2019", "'")).strip()
+        if YES.fullmatch(said):
+            return self._open(name)
+        if NO.fullmatch(said):
+            return f"Very well, I'll leave {name} closed."
+        return None
 
     def _load_brief(self):
         if not self.brief_path.exists():
