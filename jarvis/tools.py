@@ -26,6 +26,7 @@ To add an action:
 """
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import sys
@@ -58,6 +59,22 @@ def resolve_app(spoken: str) -> str | None:
         if spoken == name or spoken in aliases:
             return name
     return None
+
+
+def fits(func, args) -> bool:
+    """True if `func` can be called with these details. Checking first means a mistake
+    INSIDE the function isn't mistaken for the model sending the wrong details."""
+    try:
+        inspect.signature(func).bind(**args)
+        return True
+    except TypeError:
+        return False
+
+
+# Whole replies that count as yes or no when Jarvis checks before opening an app
+YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay)(?: please| jarvis| go ahead| do| open it)?"
+                 r"|please do|go ahead|do it|open it)")
+NO = re.compile(r"(?:no|nope|nah)(?: thanks| thank you| jarvis| don't)?|don't|cancel|never mind|stop")
 
 
 def launch(target: str) -> None:
@@ -93,6 +110,8 @@ class Actions:
         self.brief_path = brief_path or latest_brief_path()
         self.launcher = launcher        # swappable so tests don't really open apps
         self.clock = clock              # swappable so tests can pick the time
+        self.ask_first = False          # True = wait for a "yes" before opening an app
+        self.pending: str | None = None # the app waiting for that "yes"
 
     def get_time(self) -> str:
         return f"It's {self.clock().strftime('%I:%M %p').lstrip('0')}."
@@ -105,8 +124,29 @@ class Actions:
         name = resolve_app(app)
         if not name:
             return f"I'm not allowed to open {app}. I can open: {', '.join(APPS)}."
-        self.launcher(APPS[name][0])
+        if self.ask_first:
+            self.pending = name
+            return f"Shall I open {name}?"
+        return self._open(name)
+
+    def _open(self, name: str) -> str:
+        try:
+            self.launcher(APPS[name][0])
+        except OSError as e:                # e.g. the app isn't installed
+            print(f"  (couldn't open {name}: {e})")
+            return f"I couldn't open {name}. It may not be installed."
         return f"Opening {name}."
+
+    def settle(self, text: str) -> str | None:
+        """The user's reply to "Shall I open ...?". Only a clear yes opens it. Anything that
+        isn't a yes or a no drops the request and returns None, to be handled as a new message."""
+        name, self.pending = self.pending, None
+        said = re.sub(r"[^a-z' ]", "", text.lower().replace("\u2019", "'")).strip()
+        if YES.fullmatch(said):
+            return self._open(name)
+        if NO.fullmatch(said):
+            return f"Very well, I'll leave {name} closed."
+        return None
 
     def _load_brief(self):
         if not self.brief_path.exists():
@@ -196,10 +236,11 @@ class Actions:
                  "pc_updates": self.pc_updates}
         if name not in funcs:
             return f"There is no tool called {name}."
-        try:
-            return funcs[name](**args) if name == "open_app" else funcs[name]()
-        except TypeError:
+        if name != "open_app":
+            args = {}                       # the others take no details, so ignore any that were made up
+        if not fits(funcs[name], args):
             return f"The {name} tool was called with the wrong details."
+        return funcs[name](**args)
 
 
 # Descriptions the model reads to decide which tool fits (Ollama's "tools" format).

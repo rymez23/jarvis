@@ -1,8 +1,8 @@
 # Jarvis
 
 An offline, voice-driven assistant for a CPU-only laptop, built one part at a time.
-The AI, speech and notes all run on this PC. The only thing that uses the internet is the optional
-web search, which sends just the search words.
+The AI, speech and notes all run on this PC. Only two optional add-ons use the internet: web search,
+which sends just the search words, and Claude hand-offs, which send a job only after you say yes.
 
 ## Commands
 
@@ -16,7 +16,7 @@ web search, which sends just the search words.
 
 In chat: press **Enter on an empty line and speak** (it stops when you go quiet), or type.
 Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/reset` forgets the conversation (not your notes),
-`/memories` lists your notes, `/forget 2` deletes note 2, `/quit` exits.
+`/memories` lists your notes, `/forget 2` deletes note 2, `/setup` asks the setup questions again, `/quit` exits.
 
 ## Things Jarvis can do
 
@@ -26,13 +26,16 @@ Say "goodbye Jarvis" to exit. `/mute` toggles speech, `/stats` shows speed, `/re
 | "Open VS Code" / "Launch the browser" | Opens it (only apps on the list in `jarvis/tools.py`) |
 | "Read me my morning brief" | Reads today's calendar, email, PC updates and top headlines |
 | "Any updates on my computer?" | Says what needs updating, from the morning brief |
+| "Redo setup" / "What's my setup?" | Asks the setup questions again, or reads your answers |
 | "Remember that my locker number is 42" | Saves a note that lasts after he closes |
 | "Which locker is mine?" | Finds the note by meaning and uses it to answer |
 | "What do you remember?" | Reads your newest notes |
+| "Ask Claude to compare three pricing plans" | Shows the job, waits for your yes, then saves and sums up the answer |
+| "How many tokens has Claude used?" | Sums up this month's hand-offs |
 | "Forget what I told you about my locker" | Deletes the closest matching note and says which |
 
 Common phrasings are matched instantly in code; anything else goes to the model,
-which can choose an action itself ("tool calling"). To add an action, see the top
+which can choose an action itself ("tool calling"), up to three rounds per request. To add an action, see the top
 of `jarvis/tools.py`.
 
 ## Add-ons
@@ -41,8 +44,12 @@ Extra tools live in their own folders under `jarvis/addons`, each with its own c
 tests and package list, so one can be moved or removed without touching the rest. The top of
 `jarvis/addons/__init__.py` explains how to add one.
 
-- [Web search](jarvis/addons/web_search/README.md): the one part of Jarvis that uses the internet. Only
-  the search words are sent. Needs one install, and can be turned off.
+- [Setup interview](jarvis/addons/setup_interview/README.md): a few questions the first time Jarvis opens, so
+  he knows what you want him for. Say "redo setup" to change the answers. They stay on this PC.
+- [Web search](jarvis/addons/web_search/README.md): looks things up online. Only the search words are
+  sent. Needs one install, and can be turned off.
+- [Claude Code](jarvis/addons/claude_code/README.md): hands big jobs to a stronger AI. Jarvis shows the
+  job and waits for your yes. Needs Claude Code and a paid Claude plan, and can be turned off.
 
 ## Memory
 
@@ -81,6 +88,7 @@ don't store passwords in them.
 | Speech-to-text model | `C:\Users\<you>\.jarvis\whisper` |
 | AI models | `C:\Users\<you>\.ollama\models` (managed by Ollama) |
 | Your notes | `C:\Users\<you>\.jarvis\memory\notes.json` |
+| Your setup answers | `C:\Users\<you>\.jarvis\setup\answers.json` |
 
 The `jarvis` command uses the Python 3.13 environment. To add a package to it:
 

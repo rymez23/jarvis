@@ -25,12 +25,16 @@ private details, but that is an instruction and not a guarantee, so check the pr
 
 In `settings.json`, set `"web_search": {"enabled": false}` under `"addons"`.
 
+The setup interview can also limit it: "only when you ask" means Jarvis searches only after a request like
+"search the web for ...", and "never" stops all searches. In the code this is `mode` in `web_search.py`.
+
 ## Files
 
 | File | Job |
 |---|---|
 | `web_search.py` | The tool: spots requests, searches, tidies the results |
 | `INSTRUCTIONS.md` | Added to the model's instructions. Edit it to change when Jarvis searches |
+| `INSTRUCTIONS_ASKED.md` | Used instead when searches are only allowed on request |
 | `requirements.txt` | The one package it needs, `ddgs` |
 | `tests/` | Tests that use pretend results, so they work offline |
 

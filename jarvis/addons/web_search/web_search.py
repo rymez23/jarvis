@@ -58,12 +58,16 @@ LOCAL = re.compile(r"\b(?:in|on|from) (?:my|your|the|this) (?:notes?|memory|memo
 NEWS = re.compile(r"\b(?:news|headlines?)\b", re.I)
 
 
+# "look up prices, then ask Claude to write a plan": only the first part is the search
+NEXT_STEP = re.compile(r",? (?:and )?then (?:ask|tell|have|get|use|hand|give|write|make|build|draft)\b.*$", re.I | re.S)
+
+
 def query_from(text: str) -> str | None:
     """'Search the web for Mars news.' -> 'Mars news'. None if it isn't a search request."""
     m = ASK.match(text.strip())
     if not m or LOCAL.search(text):
         return None
-    query = re.sub(r"\s+(?:online|on the (?:web|internet)|on google)$", "", m["query"].strip(" .!?"), flags=re.I)
+    query = re.sub(r"\s+(?:online|on the (?:web|internet)|on google)$", "", NEXT_STEP.sub("", m["query"]).strip(" .!?"), flags=re.I)
     return query or None
 
 
@@ -88,17 +92,29 @@ def tidy(text, limit: int) -> str:
 
 
 class WebSearch:
-    tool = TOOL
-
     def __init__(self, max_results: int = 3, search=ddgs_search, show=print):
+        # When searching is allowed: "anytime" (the model may decide to), "asked" (only when
+        # the user says so outright, like "search the web for ..."), or "never".
+        self.mode = "anytime"
         self.max_results = max_results
         self.search = search        # swappable so tests don't use the internet
         self.show = show
-        self.instructions = (Path(__file__).parent / "INSTRUCTIONS.md").read_text(encoding="utf-8").strip()
+
+    @property
+    def tool(self) -> dict | None:
+        """The model is only offered the tool if it may search without being asked."""
+        return TOOL if self.mode == "anytime" else None
+
+    @property
+    def instructions(self) -> str:
+        if self.mode == "never":
+            return ""
+        name = "INSTRUCTIONS.md" if self.mode == "anytime" else "INSTRUCTIONS_ASKED.md"
+        return (Path(__file__).parent / name).read_text(encoding="utf-8").strip()
 
     def match(self, text: str) -> dict | None:
         """The details for run() if this is clearly a search request, else None."""
-        query = query_from(text)
+        query = query_from(text) if self.mode != "never" else None
         return {"query": query} if query else None
 
     def run(self, query: str = "") -> str:

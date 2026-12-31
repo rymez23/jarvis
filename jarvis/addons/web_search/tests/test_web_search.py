@@ -37,6 +37,7 @@ def make(answers):
     ("search the web for laptop updates", "laptop updates"),
     ("Look up the dentist in my notes", None),
     ("Search for updates on my computer", None),
+    ("Look up fuel prices, then ask Claude to write a plan", "fuel prices"),
     ("Google Chrome", None),
     ("Open Google Chrome", None),
     ("Tell me about search engines", None),

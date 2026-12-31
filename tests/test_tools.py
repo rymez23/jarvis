@@ -114,3 +114,9 @@ def test_speakable_shortens_long_versions():
     assert speakable("Chrome update available: 158.0.8127.37 → 159.0.8154.13.") == \
         "Chrome update available: 158 to 159."
     assert speakable("Python 3.15 is out") == "Python 3.15 is out"     # short versions stay
+
+
+def test_an_app_that_wont_open_is_reported():
+    def missing(target):
+        raise FileNotFoundError(target)
+    assert "couldn't open vs code" in Actions(launcher=missing).open_app("vs code")

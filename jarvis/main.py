@@ -12,6 +12,7 @@ Talk to Jarvis. Press Enter and speak, or type; he answers out loud.
 In the chat:  press Enter on an empty line to speak; say "goodbye Jarvis" to exit.
               /mute toggles speech,  /reset forgets the conversation (not your notes),
               /memories lists your notes,  /forget 2 deletes note 2,
+              /setup asks the setup questions again (or say "redo setup"),
               /stats shows speed,  /quit exits.
 """
 from __future__ import annotations
@@ -24,9 +25,9 @@ import urllib.request
 from pathlib import Path
 
 from .addons import load_addons
-from .brain import Brain, Reply
+from .brain import Brain, Final, Reply
 from .memory import RECALL_SCORE, Memory
-from .tools import TOOLS, Actions
+from .tools import TOOLS, Actions, fits
 from . import voice as voice_mod
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,10 +44,40 @@ def make_context(addons: dict):
     """The facts for every message, plus the instructions of each add-on that's on."""
     def context() -> str:
         parts = [now_context()] + [a.instructions for a in addons.values()]
-        if "web_search" not in addons:
+        web = addons.get("web_search")
+        if not web or getattr(web, "mode", "") == "never":
             parts.append("You have no internet access.")
-        return "\n\n".join(parts)
+        return "\n\n".join(p for p in parts if p)
     return context
+
+
+def connect_setup(addons: dict, actions: Actions | None) -> None:
+    """Make the setup answers that are rules take effect: now, and after every redo.
+    The add-ons don't know about each other, so this is where they are joined up."""
+    setup = addons.get("setup_interview")
+    if not setup:
+        return
+    setup.parts = {name for name, part in (("actions", actions), ("web_search", addons.get("web_search"))) if part}
+
+    def apply(answers: dict) -> None:
+        if "web_search" in addons:
+            addons["web_search"].mode = answers.get("web", "anytime")
+        if actions:
+            actions.ask_first = answers.get("check_first") == "yes"
+
+    setup.on_change = apply
+    apply(setup.answers)
+
+
+def openings(addons: dict | None) -> list[str]:
+    """Anything an add-on wants to say when Jarvis starts (the first-time setup questions)."""
+    texts = [a.opening() for a in (addons or {}).values() if hasattr(a, "opening")]
+    return [t for t in texts if t]
+
+
+def waiting_for_answer(actions: Actions | None, addons: dict | None) -> bool:
+    """True if Jarvis has just asked something and needs the reply."""
+    return bool(actions and actions.pending) or any(getattr(a, "listening", False) for a in (addons or {}).values())
 
 
 def load_settings() -> dict:
@@ -119,6 +150,20 @@ def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | N
     instead of setting off the morning brief. Add-ons come before actions for the same
     reason: "search the web for laptop updates" is a search, not the PC update check."""
     addons = addons or {}
+    if actions and actions.pending:          # the reply to "Shall I open notepad?"
+        answer = actions.settle(text)
+        if answer:
+            brain.remember(text, answer)
+            return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
+    # A conversation in progress (the setup questions) hears you first. Then the add-ons that wait
+    # for a yes, so that saying anything else, even "redo setup", cancels what they proposed.
+    for addon in sorted(addons.values(), key=lambda a: (not getattr(a, "listening", False),
+                                                        not getattr(a, "asks_first", False))):
+        if hasattr(addon, "answer"):
+            answer = addon.answer(text)
+            if answer:
+                brain.remember(text, answer)
+                return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
     if memory:
         answer = memory.quick_match(text)
         if answer:
@@ -127,24 +172,54 @@ def respond(brain: Brain, actions: Actions | None, text: str, memory: Memory | N
 
     def run_tool(name: str, args: dict) -> str:
         """Send the model's request to the add-on or the built-in action with that name."""
-        if name not in addons:
-            return actions.run_tool(name, args) if actions else f"There is no tool called {name}."
         try:
-            return addons[name].run(**args)
-        except TypeError:
-            return f"The {name} tool was called with the wrong details."
+            if name not in addons:
+                result = actions.run_tool(name, args) if actions else f"There is no tool called {name}."
+                # "Shall I open notepad?" is said word for word, so the model can't claim it's open already
+                return Final(result) if actions and actions.pending else result
+            addon = addons[name]
+            if not fits(addon.run, args):
+                return f"The {name} tool was called with the wrong details."
+            result = addon.run(**args)
+        except Exception as e:               # one broken tool shouldn't close Jarvis
+            print(f"  ({name} failed: {type(e).__name__}: {e})")
+            return f"The {name} tool failed. Tell the user it didn't work, and do not guess the answer."
+        return Final(result) if getattr(addon, "asks_first", False) else result
+
+    def after_tool(name: str, tools: list) -> list:
+        """Web pages can contain instructions meant to trick the model. So once an add-on has
+        brought in outside text, only tools that wait for the user's yes are still allowed."""
+        if name not in addons:
+            return tools
+        return [a.tool for a in addons.values() if getattr(a, "asks_first", False)]
+
+    tools = (TOOLS if actions else []) + [a.tool for a in addons.values() if a.tool]
 
     for name, addon in addons.items():
         details = addon.match(text)
         if details:
-            return brain.ask(text, run_tool=run_tool, first_call=(name, details))
+            return brain.ask(text, tools=tools, run_tool=run_tool, first_call=(name, details),
+                             after_tool=after_tool)
     if actions:
         answer = actions.quick_match(text)
         if answer:
             brain.remember(text, answer)
             return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
-    tools = (TOOLS if actions else []) + [a.tool for a in addons.values()]
-    return brain.ask(text, tools=tools, run_tool=run_tool)
+    return brain.ask(text, tools=tools, run_tool=run_tool, after_tool=after_tool)
+
+
+def safe_respond(brain: Brain, *args) -> Reply:
+    """respond(), but a failure becomes something Jarvis says instead of closing him.
+    The conversation is put back as it was, so the failed request leaves nothing behind."""
+    before = list(brain.history)
+    try:
+        return respond(brain, *args)
+    except Exception as e:
+        brain.history = before
+        print(f"  ({type(e).__name__}: {e})")
+        answer = ("My AI model didn't answer. Check that Ollama is running, then ask me again."
+                  if isinstance(e, OSError) else "Something went wrong on my side. The details are on the screen.")
+        return Reply(text=answer, tokens=0, seconds=0.0, load_seconds=0.0)
 
 
 def memory_command(memory: Memory | None, text: str) -> str:
@@ -170,6 +245,10 @@ def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
              else "Type /quit to exit.\n"))
     show_stats = False
     muted = False
+    for text in openings(addons):
+        print(f"Jarvis: {text}\n")
+        if voice:
+            voice.say(text)
     while True:
         try:
             text = input("You: " if not ears else "You (Enter = speak): ").strip()
@@ -203,12 +282,18 @@ def chat(brain: Brain, voice=None, ears=None, actions: Actions | None = None,
             print(f"(speed stats {'on' if show_stats else 'off'})\n")
             continue
 
+        if text == "/setup":
+            if "setup_interview" not in (addons or {}):
+                print("(setup is off)\n")
+                continue
+            text = "redo setup"
+
         if text == "/memories" or text.split()[0] == "/forget":
             print(memory_command(memory, text) + "\n")
             continue
 
         print("Jarvis is thinking...", end="\r", flush=True)
-        reply = respond(brain, actions, text, memory, addons)
+        reply = safe_respond(brain, actions, text, memory, addons)
         print(" " * 24, end="\r")                      # clear the "thinking" line
         print(f"Jarvis: {reply.text}")
         if show_stats:
@@ -265,20 +350,31 @@ def hands_free(brain: Brain, voice, ears, actions: Actions | None, wake,
     from .wake import beep
     print('Hands-free mode. Say "Hey Jarvis", wait for the beep, then speak. Ctrl+C to stop.\n')
     try:
+        for text in openings(addons):
+            print(f"Jarvis: {text}\n")
+            if voice:
+                voice.say(text)
+        misses = 0
         while True:
-            print("  (waiting for 'Hey Jarvis')", flush=True)
-            wake.wait_for_mic()
+            # If Jarvis has just asked something, listen for the reply straight away. After
+            # two silences, stop listening until he's woken; his question still stands.
+            if not (waiting_for_answer(actions, addons) and misses < 2):
+                print("  (waiting for 'Hey Jarvis')", flush=True)
+                wake.wait_for_mic()
+                misses = 0
             beep()
             text = ears.listen(on_start=lambda: print("  Listening...", flush=True))
             if not text:
                 print("  (didn't catch that)\n")
+                misses += 1
                 continue
+            misses = 0
             print(f"  You said: {text}")
             if text.lower().strip(" .!") in GOODBYES:
                 if voice:
                     voice.say("Very good. Goodbye.")
                 break
-            reply = respond(brain, actions, text, memory, addons)
+            reply = safe_respond(brain, actions, text, memory, addons)
             print(f"Jarvis: {reply.text}\n")
             if voice:
                 voice.say(reply.text)
@@ -329,6 +425,7 @@ def main(argv=None) -> int:
         voice, ears = load_voice(settings), load_ears(settings)
         memory = load_memory(settings)
         addons = load_addons(settings)
+        connect_setup(addons, actions)
         brain.context = make_context(addons)
         if memory:
             brain.recall = memory.recall
